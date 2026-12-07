@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: bloodred404
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: ENVIRONMENT
+        value: production
+      - key: RED404_ADMIN_SECRET
+        generateValue: true
+      - key: MYSQLHOST
+        sync: false
+      - key: MYSQLPORT
+        value: "4000"
+      - key: MYSQLDATABASE
+        value: test
+      - key: MYSQLUSER
+        sync: false
+      - key: MYSQLPASSWORD
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false

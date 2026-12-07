@@ -230,9 +230,10 @@ public class DynamicDataSourceConfig {
             if (pass == null) pass = rawPassword != null ? rawPassword : "";
             if (db == null || db.isBlank()) db = "railway";
 
+            String sslParams = buildSslParams(host, port, null);
             String jdbcUrl = String.format(
-                    "jdbc:mysql://%s:%s/%s?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectTimeout=15000&socketTimeout=30000",
-                    host, port, db
+                    "jdbc:mysql://%s:%s/%s?createDatabaseIfNotExist=true&%s&serverTimezone=UTC&connectTimeout=15000&socketTimeout=30000",
+                    host, port, db, sslParams
             );
             return new ResolvedConfig(jdbcUrl, user, pass);
         }
@@ -288,7 +289,9 @@ public class DynamicDataSourceConfig {
         String withoutScheme = clean.substring("mysql://".length());
 
         int questionIdx = withoutScheme.indexOf('?');
+        String rawQuery = null;
         if (questionIdx != -1) {
+            rawQuery = withoutScheme.substring(questionIdx + 1);
             withoutScheme = withoutScheme.substring(0, questionIdx);
         }
 
@@ -327,12 +330,25 @@ public class DynamicDataSourceConfig {
             host = hostPortPart;
         }
 
+        String sslParams = buildSslParams(host, port, rawQuery);
         String jdbcUrl = String.format(
-                "jdbc:mysql://%s:%s/%s?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectTimeout=15000&socketTimeout=30000",
-                host, port, db
+                "jdbc:mysql://%s:%s/%s?createDatabaseIfNotExist=true&%s&serverTimezone=UTC&connectTimeout=15000&socketTimeout=30000",
+                host, port, db, sslParams
         );
 
         return new ResolvedConfig(jdbcUrl, user, pass);
+    }
+
+    private static String buildSslParams(String host, String port, String rawQuery) {
+        String sslFlag = getEnv("MYSQL_SSL", "DB_SSL");
+        boolean forceSsl = "true".equalsIgnoreCase(sslFlag)
+                || (host != null && host.toLowerCase().contains("tidbcloud.com"))
+                || "4000".equals(port)
+                || (rawQuery != null && (rawQuery.toLowerCase().contains("usessl=true") || rawQuery.toLowerCase().contains("sslmode=required") || rawQuery.toLowerCase().contains("ssl-mode=required")));
+        if (forceSsl) {
+            return "useSSL=true&sslMode=REQUIRED&enabledTLSProtocols=TLSv1.2,TLSv1.3";
+        }
+        return "useSSL=false&allowPublicKeyRetrieval=true";
     }
 
     private static String getEnv(String... names) {

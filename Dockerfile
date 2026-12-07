@@ -19,5 +19,6 @@ COPY --from=build /app/backend/target/RED404.jar app.jar
 ENV PORT=8080
 EXPOSE 8080
 
-CMD ["sh", "-c", "java -Dserver.port=${PORT:-8080} -jar app.jar"]
+# Tuned for 512MB free-tier containers (e.g., Render Free) to avoid OOM crashes
+CMD ["sh", "-c", "java -XX:+UseContainerSupport -Xms128m -Xmx320m -XX:+UseSerialGC -Djava.security.egd=file:/dev/./urandom -Dserver.port=${PORT:-8080} -jar app.jar"]
 

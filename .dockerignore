@@ -1,8 +1,15 @@
 target/
 backend/target/
+backend/data/
 .git
 .idea
 .vscode
+.env
+.env.*
+backups/
+scratch/
+email-previews/
+*.db
 *.log
 *.tmp
 

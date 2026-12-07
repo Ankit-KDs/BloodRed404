@@ -120,10 +120,13 @@ public class EnvConfig {
     public static String getAppBaseUrl() {
         String url = get("APP_BASE_URL");
         if (url == null || url.isBlank()) {
+            url = get("RENDER_EXTERNAL_URL");
+        }
+        if (url == null || url.isBlank()) {
             if (isProduction() || isStrictEnv()) {
                 throw new IllegalStateException("FATAL CONFIGURATION ERROR: APP_BASE_URL environment variable is missing in production mode. Set APP_BASE_URL=https://your-domain.com");
             }
-            throw new IllegalStateException("APP_BASE_URL environment variable is not configured. Please set APP_BASE_URL in your environment or .env file (e.g. APP_BASE_URL=https://bloodred404-production.up.railway.app).");
+            throw new IllegalStateException("APP_BASE_URL environment variable is not configured. Please set APP_BASE_URL in your environment or .env file (e.g. APP_BASE_URL=https://bloodred404.onrender.com).");
         }
         url = url.trim();
         while (url.endsWith("/")) {
@@ -252,6 +255,9 @@ public class EnvConfig {
                 missing.add("RED404_ADMIN_SECRET");
             }
             String appBase = get("APP_BASE_URL");
+            if (appBase == null || appBase.isBlank()) {
+                appBase = get("RENDER_EXTERNAL_URL");
+            }
             if (appBase == null || appBase.isBlank()) {
                 missing.add("APP_BASE_URL");
             }
