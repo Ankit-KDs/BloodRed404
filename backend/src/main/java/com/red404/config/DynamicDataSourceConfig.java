@@ -116,30 +116,48 @@ public class DynamicDataSourceConfig {
         int maxAttempts = 3;
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                log.info("Attempting connection to primary MySQL database (attempt {}/{}): {}", 
+                log.info("Attempting connection to primary MySQL database (attempt {}/{}): {}",
                          attempt, maxAttempts, sanitizeUrl(jdbcUrl));
-                HikariConfig config = new HikariConfig();
-                config.setJdbcUrl(jdbcUrl);
-                config.setUsername(username);
-                config.setPassword(password);
-                config.setDriverClassName("com.mysql.cj.jdbc.Driver");
-                config.setMaximumPoolSize(10);
-                config.setMinimumIdle(2);
-                config.setConnectionTimeout(15000);
-                config.setInitializationFailTimeout(1);
+                HikariConfig config = buildHikariConfig(jdbcUrl, username, password, null);
 
                 HikariDataSource ds = new HikariDataSource(config);
+                String tableCollation = null;
+                String sessionCollation = null;
                 try (Connection conn = ds.getConnection()) {
                     log.info("Successfully connected to MySQL database: {}", sanitizeUrl(jdbcUrl));
                     runInitScript(ds);
-                    return ds;
+                    tableCollation = detectTableCollation(conn, "donors");
+                    sessionCollation = detectSessionCollation(conn);
                 } catch (Exception connEx) {
                     ds.close();
                     log.warn("MySQL connection check failed on attempt {}/{}: {}", attempt, maxAttempts, connEx.getMessage());
                     if (attempt < maxAttempts) {
                         try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
                     }
+                    continue;
                 }
+
+                // Align session collation with the primary table collation (e.g. utf8mb4_general_ci on TiDB imports)
+                // so CAST(... AS CHAR) and string comparisons never fail with "Illegal mix of collations".
+                if (tableCollation != null && sessionCollation != null
+                        && !tableCollation.equalsIgnoreCase(sessionCollation)
+                        && tableCollation.matches("^[a-zA-Z0-9_]+$")) {
+                    log.info("Aligning MySQL/TiDB session collation from {} to {} to match donors table.",
+                            sessionCollation, tableCollation);
+                    try {
+                        HikariConfig alignedConfig = buildHikariConfig(
+                                jdbcUrl, username, password, "SET NAMES utf8mb4 COLLATE " + tableCollation);
+                        HikariDataSource alignedDs = new HikariDataSource(alignedConfig);
+                        try (Connection verifyConn = alignedDs.getConnection()) {
+                            log.info("Aligned session collation active: {}", detectSessionCollation(verifyConn));
+                        }
+                        ds.close();
+                        return alignedDs;
+                    } catch (Exception alignEx) {
+                        log.warn("Could not align session collation to {}: {}", tableCollation, alignEx.getMessage());
+                    }
+                }
+                return ds;
             } catch (Throwable t) {
                 log.warn("Could not create MySQL connection pool on attempt {}/{}: {}", attempt, maxAttempts, t.getMessage());
                 if (attempt < maxAttempts) {
@@ -147,6 +165,45 @@ public class DynamicDataSourceConfig {
                 }
             }
         }
+        return null;
+    }
+
+    private HikariConfig buildHikariConfig(String jdbcUrl, String username, String password, String initSql) {
+        HikariConfig config = new HikariConfig();
+        config.setJdbcUrl(jdbcUrl);
+        config.setUsername(username);
+        config.setPassword(password);
+        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        config.setMaximumPoolSize(10);
+        config.setMinimumIdle(2);
+        config.setConnectionTimeout(15000);
+        config.setInitializationFailTimeout(1);
+        if (initSql != null && !initSql.isBlank()) {
+            config.setConnectionInitSql(initSql);
+        }
+        return config;
+    }
+
+    private String detectTableCollation(Connection conn, String tableName) {
+        try (java.sql.PreparedStatement ps = conn.prepareStatement(
+                "SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? LIMIT 1")) {
+            ps.setString(1, tableName);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getString(1);
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String detectSessionCollation(Connection conn) {
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT @@collation_connection")) {
+            if (rs.next()) {
+                return rs.getString(1);
+            }
+        } catch (Exception ignored) {}
         return null;
     }
 
