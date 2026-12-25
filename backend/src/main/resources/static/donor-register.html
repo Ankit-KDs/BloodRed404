@@ -459,9 +459,12 @@
 
           <!-- GPS Detection -->
           <div class="reg-form-group" style="margin-top: 0.5rem;">
-            <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
               <button type="button" class="reg-btn reg-btn-secondary" id="btnDetectGps" onclick="detectDonorGps()">
                 <i class="fas fa-crosshairs"></i> Use My Current Location
+              </button>
+              <button type="button" class="reg-btn reg-btn-secondary" id="btnClearGps" onclick="clearCapturedGps()" style="display:none; padding: 0.6rem 0.9rem; font-size: 12.5px;">
+                <i class="fas fa-times"></i> Clear GPS
               </button>
               <div id="locationSavedBadge" class="reg-loc-status pending" style="display:none;">
                 <i class="fas fa-circle"></i> <span>Location coordinates pending</span>
@@ -694,10 +697,20 @@
 
     function initInputClearing() {
       const inputs = document.querySelectorAll('.reg-input, .reg-select');
+      const locationFieldIds = new Set(['city', 'district', 'state', 'pincode']);
       inputs.forEach(inp => {
-        inp.addEventListener('input', () => {
+        const eventName = inp.tagName === 'SELECT' ? 'change' : 'input';
+        inp.addEventListener(eventName, () => {
           const errEl = document.getElementById(inp.id + 'Err');
           if (errEl) errEl.textContent = '';
+          // Clear stale GPS coordinates if user manually edits City/District/State/PIN
+          if (locationFieldIds.has(inp.id) && !window.__isApplyingGpsFields) {
+            const latEl = document.getElementById('lat');
+            const lngEl = document.getElementById('lng');
+            if ((latEl && latEl.value) || (lngEl && lngEl.value)) {
+              clearCapturedGps();
+            }
+          }
           saveDraft();
         });
       });
@@ -938,9 +951,32 @@
       return common.includes(pw.toLowerCase());
     }
 
+    function clearCapturedGps() {
+      const latEl = document.getElementById('lat');
+      const lngEl = document.getElementById('lng');
+      const btn = document.getElementById('btnDetectGps');
+      const clearBtn = document.getElementById('btnClearGps');
+      const badge = document.getElementById('locationSavedBadge');
+      const resName = document.getElementById('resolvedAreaName');
+
+      if (latEl) latEl.value = '';
+      if (lngEl) lngEl.value = '';
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fas fa-crosshairs"></i> Use My Current Location';
+      }
+      if (clearBtn) clearBtn.style.display = 'none';
+      if (badge) badge.style.display = 'none';
+      if (resName) {
+        resName.style.display = 'none';
+        resName.textContent = '';
+      }
+    }
+
     /* GPS Detection */
     function detectDonorGps() {
       const btn = document.getElementById('btnDetectGps');
+      const clearBtn = document.getElementById('btnClearGps');
       const badge = document.getElementById('locationSavedBadge');
       const resName = document.getElementById('resolvedAreaName');
 
@@ -960,6 +996,7 @@
 
           btn.disabled = false;
           btn.innerHTML = '<i class="fas fa-check"></i> Location Captured';
+          if (clearBtn) clearBtn.style.display = 'inline-flex';
 
           badge.style.display = 'inline-flex';
           badge.className = 'reg-loc-status saved';
@@ -984,18 +1021,24 @@
               const stateVal = addr.state || '';
               const postVal = (addr.postcode || '').replace(/\D/g, '').substring(0, 6);
 
-              if (line1Val && document.getElementById('line1') && !document.getElementById('line1').value) document.getElementById('line1').value = line1Val;
-              if (suburb && document.getElementById('locality') && !document.getElementById('locality').value) document.getElementById('locality').value = suburb;
-              if (cityVal && !document.getElementById('city').value) document.getElementById('city').value = cityVal;
-              if (districtVal && document.getElementById('district') && !document.getElementById('district').value) document.getElementById('district').value = districtVal;
-              if (postVal && !document.getElementById('pincode').value) document.getElementById('pincode').value = postVal;
-              if (stateVal && !document.getElementById('state').value) {
-                const opt = Array.from(document.getElementById('state').options).find(o => o.value.toLowerCase() === stateVal.toLowerCase());
-                if (opt) opt.selected = true;
+              window.__isApplyingGpsFields = true;
+              try {
+                if (line1Val && document.getElementById('line1')) document.getElementById('line1').value = line1Val;
+                if (suburb && document.getElementById('locality')) document.getElementById('locality').value = suburb;
+                if (cityVal) document.getElementById('city').value = cityVal;
+                if (districtVal && document.getElementById('district')) document.getElementById('district').value = districtVal;
+                if (postVal) document.getElementById('pincode').value = postVal;
+                if (stateVal) {
+                  const opt = Array.from(document.getElementById('state').options).find(o => o.value.toLowerCase() === stateVal.toLowerCase());
+                  if (opt) opt.selected = true;
+                }
+              } finally {
+                window.__isApplyingGpsFields = false;
               }
 
               resName.style.display = 'block';
-              resName.textContent = `📍 Captured: ${[area, city, state].filter(Boolean).join(', ')}`;
+              const areaLabel = [area, city, state].filter(Boolean).join(', ');
+              resName.textContent = `Captured: ${areaLabel} (If inaccurate on laptop/PC Wi-Fi, edit City & PIN manually or click Clear GPS)`;
             }
           } catch (_) {
             resName.style.display = 'block';
@@ -1008,8 +1051,34 @@
           btn.innerHTML = '<i class="fas fa-crosshairs"></i> Use My Current Location';
           alert('Unable to capture location: ' + err.message + '. Please ensure your City and PIN code are entered.');
         },
-        { timeout: 10000, enableHighAccuracy: true }
+        { timeout: 10000, enableHighAccuracy: true, maximumAge: 0 }
       );
+    }
+
+    async function geocodeManualAddress(city, state, pincode) {
+      const queries = [];
+      if (pincode && city && state) queries.push(`${city}, ${state} ${pincode}, India`);
+      if (pincode) queries.push(`${pincode}, India`);
+      if (city && state) queries.push(`${city}, ${state}, India`);
+
+      for (const q of queries) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 2500);
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&countrycodes=in&format=json&limit=1`,
+            { signal: controller.signal }
+          );
+          clearTimeout(timer);
+          if (resp.ok) {
+            const arr = await resp.json();
+            if (Array.isArray(arr) && arr.length > 0 && arr[0].lat && arr[0].lon) {
+              return { lat: parseFloat(arr[0].lat), lng: parseFloat(arr[0].lon) };
+            }
+          }
+        } catch (_) {}
+      }
+      return null;
     }
 
     /* Verification Code Dispatch */
@@ -1115,6 +1184,20 @@
 
         emailVerificationToken = vRes.data.verificationToken;
 
+        const regCity = document.getElementById('city').value.trim();
+        const regState = document.getElementById('state').value;
+        const regPin = document.getElementById('pincode').value.trim();
+        let finalLat = document.getElementById('lat').value ? parseFloat(document.getElementById('lat').value) : null;
+        let finalLng = document.getElementById('lng').value ? parseFloat(document.getElementById('lng').value) : null;
+
+        if ((finalLat === null || finalLng === null) && regCity && regState) {
+          const geo = await geocodeManualAddress(regCity, regState, regPin);
+          if (geo) {
+            finalLat = geo.lat;
+            finalLng = geo.lng;
+          }
+        }
+
         // 2. Submit complete payload
         const payload = {
           firstName: document.getElementById('firstName').value.trim(),
@@ -1133,13 +1216,13 @@
           line1: document.getElementById('line1')?.value?.trim() || null,
           locality: document.getElementById('locality')?.value?.trim() || null,
           district: document.getElementById('district')?.value?.trim() || null,
-          city: document.getElementById('city').value.trim(),
-          state: document.getElementById('state').value,
-          pincode: document.getElementById('pincode').value.trim(),
+          city: regCity,
+          state: regState,
+          pincode: regPin,
           country: 'India',
           address: document.getElementById('line1')?.value?.trim() || document.getElementById('locality')?.value?.trim() || null,
-          latitude: document.getElementById('lat').value ? parseFloat(document.getElementById('lat').value) : null,
-          longitude: document.getElementById('lng').value ? parseFloat(document.getElementById('lng').value) : null,
+          latitude: finalLat,
+          longitude: finalLng,
           publicSearchOptIn: true,
           publicConsentAt: new Date().toISOString(),
           emailToken: emailVerificationToken,
