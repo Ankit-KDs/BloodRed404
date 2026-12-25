@@ -1,5 +1,6 @@
 package com.red404.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.red404.config.EnvConfig;
 import com.red404.util.DBConnection;
 import com.red404.util.LogSanitizer;
@@ -8,6 +9,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -45,6 +49,8 @@ public class EmailVerificationService {
 
     private static final Logger log = LoggerFactory.getLogger(EmailVerificationService.class);
     private static final SecureRandom CSPRNG = new SecureRandom();
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static volatile String lastBrevoError = null;
 
     @Autowired
     private RateLimitService rateLimitService;
@@ -133,6 +139,13 @@ public class EmailVerificationService {
         boolean sent = dispatchEmail(cleanEmail, codeStr, cleanPurpose, resolvedRole, hospitalName, language);
         if (!sent) {
             log.info("[EMAIL SIMULATOR] To: {} | Role: {} | 6-Digit Code: {}", LogSanitizer.maskEmail(cleanEmail), resolvedRole, codeStr);
+            if (EnvConfig.isEmailLiveMode()) {
+                String errDetail = lastBrevoError != null ? lastBrevoError : "Brevo API rejected the request";
+                resp.put("success", false);
+                resp.put("code", "email_dispatch_failed");
+                resp.put("message", "Could not send verification email (" + errDetail + "). Check BREVO_API_KEY and verified EMAIL_FROM_ADDRESS.");
+                return resp;
+            }
         }
 
         resp.put("success", true);
@@ -555,11 +568,14 @@ public class EmailVerificationService {
     }
 
     public static boolean sendViaBrevoStatic(String toEmail, String subject, String textContent, String htmlContent) {
+        lastBrevoError = null;
         String apiKey = EnvConfig.get("BREVO_API_KEY");
         if (apiKey == null || apiKey.isBlank()) {
+            lastBrevoError = "BREVO_API_KEY is missing";
             log.warn("Brevo API key not configured. Cannot dispatch email.");
             return false;
         }
+        apiKey = apiKey.trim();
 
         String senderEmail = EnvConfig.getEmailFromAddress();
         String senderName = EnvConfig.get("EMAIL_FROM_NAME", "RED404");
@@ -582,27 +598,48 @@ public class EmailVerificationService {
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
 
+            Map<String, Object> bodyMap = new LinkedHashMap<>();
+            Map<String, Object> senderMap = new LinkedHashMap<>();
+            senderMap.put("name", senderName);
+            senderMap.put("email", senderEmail);
+            bodyMap.put("sender", senderMap);
+            bodyMap.put("to", List.of(Map.of("email", dispatchToEmail)));
+
             String replyToEmail = EnvConfig.getSupportEmail();
-            String replyToJson = "";
             if (replyToEmail != null && !replyToEmail.isBlank()) {
-                replyToJson = String.format(",\"replyTo\":{\"email\":\"%s\",\"name\":\"RED404 Support\"}", escapeJson(replyToEmail));
+                bodyMap.put("replyTo", Map.of("email", replyToEmail, "name", "RED404 Support"));
             }
+            bodyMap.put("subject", subject);
+            bodyMap.put("textContent", textContent);
+            bodyMap.put("htmlContent", htmlContent);
 
-            String payload = String.format(
-                    "{\"sender\":{\"name\":\"%s\",\"email\":\"%s\"},\"to\":[{\"email\":\"%s\"}]%s,\"subject\":\"%s\",\"textContent\":\"%s\",\"htmlContent\":\"%s\"}",
-                    escapeJson(senderName), escapeJson(senderEmail), escapeJson(dispatchToEmail),
-                    replyToJson,
-                    escapeJson(subject), escapeJson(textContent), escapeJson(htmlContent)
-            );
-
+            byte[] payloadBytes = JSON_MAPPER.writeValueAsBytes(bodyMap);
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(payload.getBytes(StandardCharsets.UTF_8));
+                os.write(payloadBytes);
             }
 
             int codeResp = conn.getResponseCode();
-            log.info("Brevo email dispatched to {}: HTTP {}", LogSanitizer.maskEmail(dispatchToEmail), codeResp);
-            return codeResp >= 200 && codeResp < 300;
+            if (codeResp >= 200 && codeResp < 300) {
+                log.info("Brevo email dispatched to {}: HTTP {}", LogSanitizer.maskEmail(dispatchToEmail), codeResp);
+                return true;
+            }
+
+            String errBody = "";
+            try (InputStream es = conn.getErrorStream()) {
+                if (es != null) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(es, StandardCharsets.UTF_8));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    errBody = sb.toString();
+                }
+            } catch (Exception ignored) {}
+
+            lastBrevoError = "HTTP " + codeResp + (errBody.isBlank() ? "" : ": " + errBody);
+            log.warn("Brevo email failed for {}: HTTP {} - {}", LogSanitizer.maskEmail(dispatchToEmail), codeResp, errBody);
+            return false;
         } catch (Exception e) {
+            lastBrevoError = e.getMessage();
             log.warn("Brevo email delivery notice: {}", e.getMessage());
             return false;
         }
