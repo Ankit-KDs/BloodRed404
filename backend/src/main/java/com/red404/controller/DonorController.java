@@ -827,11 +827,16 @@ public class DonorController {
                                 "Email verification required. Please verify the 6-digit code sent to your email."));
             }
 
-            // Duplicate checks
-            if (donorDao.emailOrPhoneExists(email, phone)) {
+            // Duplicate checks: phone must be unique (1 account per number), max 5 accounts per email
+            if (donorDao.phoneExists(phone)) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                         .body(new ApiResponse(false,
-                                "An account with this email or phone number is already registered. Please login."));
+                                "An account with this phone number is already registered. Please login."));
+            }
+            if (donorDao.countByEmail(email) >= 5) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                        .body(new ApiResponse(false,
+                                "Maximum limit of 5 accounts for this email has been reached. Please use a different email."));
             }
 
             // Health questions processing
@@ -920,7 +925,7 @@ public class DonorController {
             donor.put("publicDisplayName", firstName);
 
             if (donorDao.insert(donor)) {
-                Map<String, Object> registeredDonor = donorDao.findByLogin(email, password);
+                Map<String, Object> registeredDonor = donorDao.findByLogin(phone, password);
                 if (registeredDonor == null) {
                     registeredDonor = donor;
                 }

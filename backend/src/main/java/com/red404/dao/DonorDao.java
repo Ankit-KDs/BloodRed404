@@ -33,6 +33,40 @@ public class DonorDao {
      */
     public static final int FRESHNESS_HOURS = 24;
 
+    public boolean phoneExists(String phone) throws SQLException {
+        String cleanPhone = phone != null ? phone.trim() : "";
+        if (cleanPhone.isEmpty()) return false;
+        String digits = cleanPhone.replaceAll("[^0-9]", "");
+        String last10 = digits.length() >= 10 ? digits.substring(digits.length() - 10) : digits;
+
+        String sql = "SELECT id FROM donors WHERE " +
+                "(TRIM(phone) = ? OR (LENGTH(?) >= 10 AND RIGHT(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+91', ''), 10) = ?)) " +
+                "LIMIT 1";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, cleanPhone);
+            ps.setString(2, last10);
+            ps.setString(3, last10);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
+    public int countByEmail(String email) throws SQLException {
+        String cleanEmail = email != null ? email.trim().toLowerCase() : "";
+        if (cleanEmail.isEmpty()) return 0;
+        String sql = "SELECT COUNT(*) FROM donors WHERE LOWER(TRIM(email)) = ? " +
+                "AND (availability IS NULL OR LOWER(availability) <> 'deleted')";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, cleanEmail);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
     public boolean emailOrPhoneExists(String email, String phone) throws SQLException {
         String cleanEmail = email != null ? email.trim().toLowerCase() : "";
         String cleanPhone = phone != null ? phone.trim() : "";
@@ -171,7 +205,7 @@ public class DonorDao {
                 "OR UPPER(TRIM(donor_id)) = UPPER(?) " +
                 "OR REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+91', '') = ? " +
                 "OR (LENGTH(?) >= 10 AND RIGHT(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+91', ''), 10) = ?) " +
-                ")";
+                ") AND (availability IS NULL OR LOWER(availability) <> 'deleted') ORDER BY id DESC";
         try (Connection conn = DBConnection.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, cleanId);

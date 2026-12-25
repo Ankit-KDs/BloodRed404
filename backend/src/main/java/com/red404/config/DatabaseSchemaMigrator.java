@@ -69,7 +69,7 @@ public class DatabaseSchemaMigrator implements ApplicationRunner {
             "    donor_id VARCHAR(30) NULL DEFAULT NULL UNIQUE," +
             "    name VARCHAR(150) NOT NULL," +
             "    father_name VARCHAR(150) NULL DEFAULT NULL," +
-            "    email VARCHAR(150) NOT NULL UNIQUE," +
+            "    email VARCHAR(150) NOT NULL," +
             "    phone VARCHAR(20) NOT NULL UNIQUE," +
             "    dob DATE NULL DEFAULT NULL," +
             "    gender VARCHAR(20) NULL DEFAULT NULL," +
@@ -520,8 +520,67 @@ public class DatabaseSchemaMigrator implements ApplicationRunner {
             st.executeUpdate("ALTER TABLE donors ADD UNIQUE INDEX uq_donors_donor_id (donor_id)");
         } catch (Exception ignored) {}
 
+        // Allow up to 5 donor accounts per email while keeping phone strictly unique
+        dropUniqueEmailIndexIfPresent(conn);
+
         // Migrate existing donor combined address strings to structured fields
         migrateDonorStructuredAddresses(conn);
+    }
+
+    private void dropUniqueEmailIndexIfPresent(Connection conn) {
+        try {
+            String prodName = conn.getMetaData().getDatabaseProductName().toLowerCase();
+            boolean isMySQL = prodName.contains("mysql");
+            if (isMySQL) {
+                List<String> uniqueEmailIndexes = new ArrayList<>();
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery("SHOW INDEX FROM donors WHERE Column_name = 'email' AND Non_unique = 0")) {
+                    while (rs.next()) {
+                        String keyName = rs.getString("Key_name");
+                        if (keyName != null && !"PRIMARY".equalsIgnoreCase(keyName) && !uniqueEmailIndexes.contains(keyName)) {
+                            uniqueEmailIndexes.add(keyName);
+                        }
+                    }
+                }
+                for (String idx : uniqueEmailIndexes) {
+                    if (idx.matches("^[a-zA-Z0-9_]+$")) {
+                        try (Statement st = conn.createStatement()) {
+                            st.executeUpdate("ALTER TABLE donors DROP INDEX " + idx);
+                            log.info("Dropped unique email index '{}' on donors to allow up to 5 accounts per email.", idx);
+                        } catch (Exception ex) {
+                            log.warn("Notice dropping unique email index {}: {}", idx, ex.getMessage());
+                        }
+                    }
+                }
+                try (Statement st = conn.createStatement()) {
+                    st.executeUpdate("CREATE INDEX idx_donors_email ON donors (email)");
+                } catch (Exception ignored) {}
+            } else {
+                List<String> constraints = new ArrayList<>();
+                try (Statement st = conn.createStatement();
+                     ResultSet rs = st.executeQuery(
+                             "SELECT tc.CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc " +
+                             "JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME " +
+                             "WHERE UPPER(tc.TABLE_NAME) = 'DONORS' AND tc.CONSTRAINT_TYPE = 'UNIQUE' AND UPPER(kcu.COLUMN_NAME) = 'EMAIL'")) {
+                    while (rs.next()) {
+                        String cName = rs.getString(1);
+                        if (cName != null && !constraints.contains(cName)) constraints.add(cName);
+                    }
+                } catch (Exception ignored) {}
+                for (String c : constraints) {
+                    if (c.matches("^[a-zA-Z0-9_]+$")) {
+                        try (Statement st = conn.createStatement()) {
+                            st.executeUpdate("ALTER TABLE donors DROP CONSTRAINT " + c);
+                        } catch (Exception ignored) {}
+                    }
+                }
+                try (Statement st = conn.createStatement()) {
+                    st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_donors_email ON donors (email)");
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            log.warn("Notice updating donors email index: {}", e.getMessage());
+        }
     }
 
     private void migrateDonorStructuredAddresses(Connection conn) {
